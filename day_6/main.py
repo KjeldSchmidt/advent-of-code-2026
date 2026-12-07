@@ -2,6 +2,7 @@ from collections import defaultdict
 from pathlib import Path
 import networkx as nx
 import numpy as np
+import matplotlib.pyplot as plt
 
 
 def solve(path: Path) -> None:
@@ -22,6 +23,9 @@ def solve(path: Path) -> None:
 
     side_length = int(len(lights_graph.nodes) ** 0.5)
     square_graph = nx.grid_2d_graph(side_length, side_length)
+
+    nx.draw(lights_graph, with_labels=True)
+    plt.show()
 
     mapping = nx.isomorphism.GraphMatcher(lights_graph, square_graph).match().__next__()
     pos_to_light_id = {pos: light_id for light_id, pos in mapping.items()}
