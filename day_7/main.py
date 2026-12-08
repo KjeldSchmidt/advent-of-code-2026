@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import networkx as nx
+from networkx import Graph
 from pyvis.network import Network
 
 node_registry: dict[str, "Node"] = {}
@@ -68,21 +69,84 @@ class Node:
     def between(label, anchor1, anchor2) -> "Node":
         return Node(label, relation=Between(anchor1, anchor2))
 
-def get_node_position(node_label: str, node_graph: nx.Graph, known_positions: dict[str, np.ndarray], unknown_positions: list[str]) -> np.ndarray:
-    return node_graph.nodes[node_label]["pos"]
+def flood_equal_nodes_with_position_if_exists(graph, node)-> int:
+    flooded_neighbours = 0
+    for self, neighbour, data in graph.edges(node, data=True):
+        if "label" in data and data["label"] == "is":
+            neighbour_data = graph.nodes[neighbour]
+            if "pos" in neighbour_data:
+                nx.set_node_attributes(graph, {node: neighbour_data["pos"]}, name="pos")
+                flooded_neighbours += 1
 
-def prune_nodes(graph: nx.Graph):
-    def is_dangling_offset_node(node, graph):
-        edges = list(graph.in_edges(node, data=True)) + list(graph.out_edges(node, data=True))
-        if len(edges) == 1 and "type" in edges[0][2] and edges[0][2]["type"] == "offset":
-            return True
-        return False
+    return flooded_neighbours
 
-    nodes_to_remove = []
-    for node in graph.nodes():
-        if is_dangling_offset_node(node, graph):
-            nodes_to_remove.append(node)
-    graph.remove_nodes_from(nodes_to_remove)
+def flood_offset_nodes(graph, node)-> int:
+    flooded_neighbours = 0
+    for self, neighbour, data in graph.edges(node, data=True):
+        if "offset" in data:
+            neighbour_data = graph.nodes[neighbour]
+            offset = data["offset"]
+            if "pos" in neighbour_data:
+                nx.set_node_attributes(graph, {node: neighbour_data["pos"]+offset}, name="pos")
+                flooded_neighbours += 1
+
+    return flooded_neighbours
+
+def flood_node_positions(graph: nx.Graph):
+
+    stable_graph = False
+    while not stable_graph:
+        flooded_equality_positions = 0
+        flooded_offset_nodes = 0
+        for node, data in graph.nodes(data=True):
+            if "pos" in data:
+                continue
+
+            flooded_equality_positions += flood_equal_nodes_with_position_if_exists(graph, node)
+            flooded_offset_nodes += flood_offset_nodes(graph, node)
+
+        print(f"{flooded_equality_positions=}")
+        print(f"{flooded_offset_nodes=}")
+        if flooded_equality_positions + flooded_offset_nodes == 0:
+            stable_graph = True
+
+
+
+def enhance_graph_nodes(graph: nx.Graph):
+    midpoint_diamond_quality(graph)
+
+def midpoint_diamond_quality(graph: Graph):
+    def get_midpoint_equivalences_matcher():
+        pattern_graph = nx.DiGraph()
+        pattern_graph.add_edge("A", "A mid B")
+        pattern_graph.add_edge("B", "A mid B")
+        pattern_graph.add_edge("B", "B mid C")
+        pattern_graph.add_edge("C", "B mid C")
+        pattern_graph.add_edge("A mid B", "D", label="mid")
+        pattern_graph.add_edge("B mid C", "D", label="mid")
+        matcher = nx.algorithms.isomorphism.DiGraphMatcher(graph, pattern_graph)
+        return matcher
+
+    matcher = get_midpoint_equivalences_matcher()
+    for isomorphism in matcher.subgraph_isomorphisms_iter():
+        structure_to_real_node = {v: k for k, v in isomorphism.items()}
+        nx.set_node_attributes(
+            node_graph,
+            {
+                structure_to_real_node["B"]: True,
+                structure_to_real_node["D"]: True,
+                structure_to_real_node["A mid B"]: True,
+                structure_to_real_node["B mid C"]: True,
+            },
+            name="redundant"
+        )
+
+    for monomorphism in matcher.subgraph_monomorphisms_iter():
+        structure_to_real_node = {v: k for k, v in monomorphism.items()}
+        a = structure_to_real_node["A"]
+        c = structure_to_real_node["C"]
+        graph.add_edge(a, c, label="is")
+        graph.add_edge(c, a, label="is")
 
 
 def merge_nodes(graph, node1, node2):
@@ -96,7 +160,7 @@ def merge_nodes(graph, node1, node2):
 
 def draw_graph(node_graph):
     # Calculate layout using NetworkX
-    pos = nx.spring_layout(node_graph, scale=3)
+    g_pos = nx.spring_layout(node_graph, scale=3)
 
     # Create interactive visualization
     net = Network(
@@ -108,22 +172,24 @@ def draw_graph(node_graph):
         cdn_resources="in_line"
     )
 
-    # Add nodes with your original color logic
-    for node in node_graph.nodes():
+    for node, data in node_graph.nodes(data=True):
+        has_position = 'pos' in data
+        n_pos = data['pos'] if has_position else None
         color = (
             "red" if node in ["X", "SHOVEL"]
+            else "grey" if 'redundant' in data and data['redundant']
             else "green" if "mid" in node
-            else "yellow" if "," in node
+            else "yellow" if has_position
             else "skyblue"
         )
 
         net.add_node(
             node,
-            label="",  # Hide labels by default
+            label=f"{node}\n{n_pos}" if has_position else node,
             color=color,
             size=10,
-            x=float(pos[node][0] * 1000),
-            y=float(pos[node][1] * 1000),
+            x=float(g_pos[node][0] * 1000),
+            y=float(g_pos[node][1] * 1000),
             physics=False
         )
 
@@ -157,27 +223,30 @@ def solve(path: Path) -> None:
         if "between" in line:
             Node.between(parts[0], parts[3], parts[5])
 
-            merge_label = f"{parts[3]} mid {parts[5]}" if parts[3] < parts[5] else f"{parts[5]}\nmid\n{parts[3]}"
+            merge_label = f"{parts[3]}\nmid\n{parts[5]}" if parts[3] < parts[5] else f"{parts[5]}\nmid\n{parts[3]}"
             node_graph.add_edge(parts[3], merge_label)
             node_graph.add_edge(parts[5], merge_label)
 
-            node_graph.add_edge(merge_label, parts[0], label="mid")
+            node_graph.add_edge(merge_label, parts[0], label="is", type="is")
+            node_graph.add_edge(parts[0], merge_label, label="is", type="is")
 
         if "from" in line:
             offset = np.array(list(map(int, parts[2].split(","))))
             Node.offset(parts[0], parts[4], offset)
-            node_graph.add_edge(parts[0], parts[4], label=parts[2], type="offset")
+            node_graph.add_edge(parts[0], parts[4], label=parts[2], type="offset", offset=offset)
+            node_graph.add_edge(parts[4], parts[0], label=parts[2], type="offset", offset=-offset)
 
         if "at" in line:
             position = np.array(list(map(int, parts[3].split(","))))
             Node.at(parts[0], position)
-            node_graph.add_edge(parts[0], parts[3])
+            node_graph.add_node(parts[0], pos=position)
 
     solution_part_1 = node_registry['SHOVEL'].get_position()
 
     print(node_graph)
-    prune_nodes(node_graph)
+    enhance_graph_nodes(node_graph)
     print(node_graph)
+    flood_node_positions(node_graph)
 
     draw_graph(node_graph)
     # solution_part_2 = node_registry['X'].get_position()
