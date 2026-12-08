@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import networkx as nx
-import matplotlib.pyplot as plt
+from pyvis.network import Network
 
 node_registry: dict[str, "Node"] = {}
 node_graph: nx.Graph = nx.DiGraph()
@@ -71,8 +71,19 @@ class Node:
 def get_node_position(node_label: str, node_graph: nx.Graph, known_positions: dict[str, np.ndarray], unknown_positions: list[str]) -> np.ndarray:
     return node_graph.nodes[node_label]["pos"]
 
-def prune_uncomputable_nodes(graph: nx.Graph):
-    for node in
+def prune_nodes(graph: nx.Graph):
+    def is_dangling_offset_node(node, graph):
+        edges = list(graph.in_edges(node, data=True)) + list(graph.out_edges(node, data=True))
+        if len(edges) == 1 and "type" in edges[0][2] and edges[0][2]["type"] == "offset":
+            return True
+        return False
+
+    nodes_to_remove = []
+    for node in graph.nodes():
+        if is_dangling_offset_node(node, graph):
+            nodes_to_remove.append(node)
+    graph.remove_nodes_from(nodes_to_remove)
+
 
 def merge_nodes(graph, node1, node2):
     for u, v, data in list(graph.edges(node2, data=True)):
@@ -82,6 +93,61 @@ def merge_nodes(graph, node1, node2):
             graph.add_edge(u, node1, **data)
 
     graph.remove_node(node2)
+
+def draw_graph(node_graph):
+    # Calculate layout using NetworkX
+    pos = nx.spring_layout(node_graph, scale=3)
+
+    # Create interactive visualization
+    net = Network(
+        height="900px",
+        width="100%",
+        directed=node_graph.is_directed(),
+        bgcolor="#222222",
+        font_color="white",
+        cdn_resources="in_line"
+    )
+
+    # Add nodes with your original color logic
+    for node in node_graph.nodes():
+        color = (
+            "red" if node in ["X", "SHOVEL"]
+            else "green" if "mid" in node
+            else "yellow" if "," in node
+            else "skyblue"
+        )
+
+        net.add_node(
+            node,
+            label="",  # Hide labels by default
+            color=color,
+            size=10,
+            x=float(pos[node][0] * 1000),
+            y=float(pos[node][1] * 1000),
+            physics=False
+        )
+
+    # Add edges and preserve edge labels
+    for u, v, data in node_graph.edges(data=True):
+        label = data.get("label", "")
+
+        net.add_edge(
+            u, v,
+            label=str(label),
+            font={"size": 10, "color": "purple"},
+            smooth={
+                "enabled": True,
+                "type": "curvedCW",
+                "roundness": 0.1
+            }
+        )
+
+    # Disable physics to preserve NetworkX positions
+    net.toggle_physics(False)
+
+    # Generate and open HTML visualization
+    html = net.generate_html(notebook=False)
+    Path("node_graph.html").write_text(html, encoding="utf-8")
 
 def solve(path: Path) -> None:
     text = path.read_text().strip()
@@ -100,23 +166,20 @@ def solve(path: Path) -> None:
         if "from" in line:
             offset = np.array(list(map(int, parts[2].split(","))))
             Node.offset(parts[0], parts[4], offset)
-            node_graph.add_edge(parts[0], parts[4], label=parts[2])
+            node_graph.add_edge(parts[0], parts[4], label=parts[2], type="offset")
 
         if "at" in line:
             position = np.array(list(map(int, parts[3].split(","))))
             Node.at(parts[0], position)
-            node_graph.add_node(parts[0], coordinates=position)
+            node_graph.add_edge(parts[0], parts[3])
 
     solution_part_1 = node_registry['SHOVEL'].get_position()
 
     print(node_graph)
-    prune_uncomputable_nodes(node_graph)
-    colors = ["red" if node == "X" else "green" if "mid" in node else "skyblue" for node in node_graph.nodes()]
-    pos = nx.spring_layout(node_graph)
-    edge_labels = nx.get_edge_attributes(node_graph, "label")
-    nx.draw(node_graph, pos=pos, with_labels=True, font_size=6, node_size=100, node_color=colors, connectionstyle="arc3,rad=0.1", font_color="purple")
-    nx.draw_networkx_edge_labels(node_graph, pos, edge_labels=edge_labels, font_size=6)
-    plt.show()
+    prune_nodes(node_graph)
+    print(node_graph)
+
+    draw_graph(node_graph)
     # solution_part_2 = node_registry['X'].get_position()
     solution_part_2 = 0
 
